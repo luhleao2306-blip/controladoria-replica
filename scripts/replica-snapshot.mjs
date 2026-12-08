@@ -6,14 +6,41 @@ import { randomBytes } from 'node:crypto';
 
 const folder = new URL('../dados/', import.meta.url);
 const manifest = new URL('snapshot.json', folder);
-if (!existsSync(manifest)) {
-  throw new Error('A cópia local dos dados não foi encontrada. Consulte o README para colocar a pasta dados/ do pacote privado nesta pasta.');
-}
-export const snapshot = JSON.parse(readFileSync(manifest, 'utf8'));
 export const tables = ['companies', 'financial_transactions', 'financial_transactions_raw'];
+const hasPrivateSnapshot = existsSync(manifest);
+const created = new Date();
+const timestamp = created.toISOString();
+const month = new Date(Date.UTC(created.getUTCFullYear(), created.getUTCMonth(), 10)).toISOString().slice(0, 10);
+const synthetic = { companies: [], financial_transactions: [], financial_transactions_raw: [] };
+
+if (!hasPrivateSnapshot) {
+  for (const [index, name] of ['W2 Demonstração', 'Somus Demonstração', 'D61 Demonstração'].entries()) {
+    const company = { id: `b1000000-0000-4000-8000-00000000000${index + 1}`, name, status: 'active', created_at: timestamp, updated_at: timestamp };
+    synthetic.companies.push(company);
+    for (const [offset, type] of ['revenue','expense'].entries()) {
+      const sample = index * 2 + offset + 1;
+      const externalId = `replica-demo-${sample}`;
+      synthetic.financial_transactions.push({ id: `b2000000-0000-4000-8000-00000000000${sample}`, external_id: externalId,
+        company_id: company.id, description: type === 'revenue' ? 'Receita fictícia' : 'Despesa fictícia',
+        transaction_type: type, amount: (index + 1) * (type === 'revenue' ? 2500 : 900), accounting_basis: 'accrual',
+        category_name: type === 'revenue' ? 'Serviços de demonstração' : 'Custos de demonstração',
+        competence_date: month, due_date: month, payment_date: month, status: 'paid', created_at: timestamp, updated_at: timestamp });
+      synthetic.financial_transactions_raw.push({ id: `b3000000-0000-4000-8000-00000000000${sample}`, external_id: externalId,
+        company_id: company.id, source: 'conta_azul', raw_payload: { __somus_meta: { detailComplete: true } }, created_at: timestamp, imported_at: timestamp });
+    }
+  }
+}
+
+export const snapshot = hasPrivateSnapshot ? JSON.parse(readFileSync(manifest, 'utf8')) : {
+  demo: true, finishedAt: timestamp, counts: Object.fromEntries(tables.map(table => [table, synthetic[table].length])),
+};
 
 export async function* snapshotRows(table) {
   if (!tables.includes(table)) throw new Error('Tabela da cópia desconhecida.');
+  if (snapshot.demo) {
+    yield* synthetic[table];
+    return;
+  }
   const input = createReadStream(fileURLToPath(new URL(`${table}.jsonl.gz`, folder)));
   const gunzip = createGunzip();
   input.on('error', error => gunzip.destroy(error));

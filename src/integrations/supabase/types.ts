@@ -416,39 +416,63 @@ export type Database = {
       }
       convites: {
         Row: {
+          company_ids: string[]
           created_at: string
           created_by: string | null
           email: string | null
-          expires_at: string
+          expires_at: string | null
           id: string
+          revoked_at: string | null
           token: string
           updated_at: string
           used_at: string | null
           used_by: string | null
         }
         Insert: {
+          company_ids?: string[]
           created_at?: string
           created_by?: string | null
           email?: string | null
-          expires_at?: string
+          expires_at?: string | null
           id?: string
+          revoked_at?: string | null
           token: string
           updated_at?: string
           used_at?: string | null
           used_by?: string | null
         }
         Update: {
+          company_ids?: string[]
           created_at?: string
           created_by?: string | null
           email?: string | null
-          expires_at?: string
+          expires_at?: string | null
           id?: string
+          revoked_at?: string | null
           token?: string
           updated_at?: string
           used_at?: string | null
           used_by?: string | null
         }
         Relationships: []
+      }
+      controladoria_appearance: {
+        Row: { id: number; palette: string; revision: string; title: string; layout: Json }
+        Insert: { id: number; palette: string; revision?: string; title: string; layout?: Json }
+        Update: { id?: number; palette?: string; revision?: string; title?: string; layout?: Json }
+        Relationships: []
+      }
+      mcp_admin_connections: {
+        Row: { id: string; chat_user_id: string; chat_email: string; code_hash: string | null; expires_at: string; admin_id: string | null; approved_at: string | null }
+        Insert: { id?: string; chat_user_id: string; chat_email: string; code_hash?: string | null; expires_at: string; admin_id?: string | null; approved_at?: string | null }
+        Update: { chat_user_id?: string; chat_email?: string; code_hash?: string | null; expires_at?: string; admin_id?: string | null; approved_at?: string | null }
+        Relationships: []
+      }
+      mcp_domain_oauth: {
+        Row: { connection_id: string; challenge: string; code_hash: string | null; code_expires_at: string; access_hash: string | null; access_expires_at: string | null; refresh_hash: string | null; refresh_expires_at: string | null }
+        Insert: { connection_id: string; challenge: string; code_hash?: string | null; code_expires_at: string; access_hash?: string | null; access_expires_at?: string | null; refresh_hash?: string | null; refresh_expires_at?: string | null }
+        Update: { code_hash?: string | null; access_hash?: string | null; access_expires_at?: string | null; refresh_hash?: string | null; refresh_expires_at?: string | null }
+        Relationships: [{ foreignKeyName: "mcp_domain_oauth_connection_id_fkey"; columns: ["connection_id"]; isOneToOne: true; referencedRelation: "mcp_admin_connections"; referencedColumns: ["id"] }]
       }
       despesas: {
         Row: {
@@ -976,6 +1000,11 @@ export type Database = {
       }
     }
     Functions: {
+      conta_azul_pending_details: { Args: { _company_id: string }; Returns: boolean }
+      conta_azul_event_installment_ids: {
+        Args: { _company_id: string; _event_id: string; _offset: number }
+        Returns: { external_id: string }[]
+      }
       has_role: {
         Args: {
           _role: Database["public"]["Enums"]["app_role"]
@@ -984,6 +1013,12 @@ export type Database = {
         Returns: boolean
       }
       invite_is_valid: { Args: { _token: string }; Returns: boolean }
+      mcp_controladoria_companies: { Args: { _verified_email: string }; Returns: Json | null }
+      mcp_controladoria_context: { Args: { _verified_email: string }; Returns: Json | null }
+      mcp_admin_master_scope: { Args: { _user_id: string }; Returns: Json | null }
+      mcp_admin_approve_link: { Args: { _code_hash: string; _chat_email: string }; Returns: Json | null }
+      mcp_domain_oauth_approve: { Args: { _nonce: string; _challenge: string; _code_hash: string }; Returns: undefined }
+      revoke_client_invite: { Args: { _invite_id: string }; Returns: boolean }
       user_has_company_access: {
         Args: { _company_id: string; _user_id: string }
         Returns: boolean

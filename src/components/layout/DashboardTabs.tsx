@@ -15,23 +15,26 @@ import { cn } from "@/lib/utils";
 import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { usePlatformAccess } from "@/context/PlatformAccessContext";
+import { useControladoriaAppearance } from "@/context/ControladoriaAppearanceContext";
+import { screenIds, screenPaths, type ScreenId } from "@/lib/controladoria-appearance";
 
-const TABS = [
-  { to: "/", label: "Painel Gerencial", icon: BarChart3 },
-  { to: "/dashboard", label: "Dashboard", icon: LineChart },
-  { to: "/dre", label: "DRE", icon: Table2 },
-  { to: "/dre-simulacao", label: "DRE Simulação", icon: FlaskConical },
-  { to: "/previsto-realizado", label: "Previsto x Realizado", icon: TrendingUp },
-  { to: "/fluxo-caixa", label: "Fluxo de Caixa", icon: LineChart },
-  { to: "/receitas", label: "Receitas", icon: ReceiptText },
-  { to: "/despesas", label: "Despesas", icon: CreditCard },
-  { to: "/lancamentos", label: "Lançamentos manuais", icon: ListPlus },
-  { to: "/alertas", label: "Alertas", icon: Bell },
-  { to: "/configuracoes", label: "Configurações", icon: Settings },
-] as const;
+const tabs = {
+  painel: { label: "Painel Gerencial", icon: BarChart3 },
+  dashboard: { label: "Dashboard", icon: LineChart },
+  dre: { label: "DRE", icon: Table2 },
+  "dre-simulacao": { label: "DRE Simulação", icon: FlaskConical },
+  "previsto-realizado": { label: "Previsto x Realizado", icon: TrendingUp },
+  "fluxo-caixa": { label: "Fluxo de Caixa", icon: LineChart },
+  receitas: { label: "Receitas", icon: ReceiptText },
+  despesas: { label: "Despesas", icon: CreditCard },
+  lancamentos: { label: "Lançamentos manuais", icon: ListPlus },
+  alertas: { label: "Alertas", icon: Bell },
+  configuracoes: { label: "Configurações", icon: Settings },
+} satisfies Record<ScreenId, { label: string; icon: typeof BarChart3 }>;
 
 export function DashboardTabs() {
   const access = usePlatformAccess();
+  const { layout } = useControladoriaAppearance();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const list = useRef<HTMLDivElement>(null);
   const [edges, setEdges] = useState({ start: true, end: false });
@@ -49,7 +52,9 @@ export function DashboardTabs() {
     observer.observe(element);
     update();
     return () => { element.removeEventListener("scroll", update); observer.disconnect(); };
-  }, [pathname]);
+  }, [pathname, layout, access.companies]);
+  const visible = [...new Set([...(layout.ordem_menu ?? []), ...screenIds])].filter(screen =>
+    !layout.telas_ocultas?.includes(screen) && (screen !== "lancamentos" || access.companies.some(company => company.key === "manual-test")));
   return (
     <nav aria-label="Módulos" className="relative flex min-w-0 items-center border-b border-border/70 bg-background px-2">
       <span
@@ -62,13 +67,14 @@ export function DashboardTabs() {
       />
       <button type="button" aria-label="Módulos anteriores" title="Módulos anteriores" disabled={edges.start} onClick={() => list.current?.scrollBy({ left: -240, behavior: "auto" })} className="h-9 w-8 shrink-0 rounded hover:bg-muted disabled:opacity-25"><ChevronLeft className="mx-auto h-4 w-4" /></button>
       <div ref={list} className="relative flex min-w-0 flex-1 gap-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        {TABS.filter(tab => tab.to !== "/lancamentos" || access.companies.some(company => company.key === "manual-test")).map((t) => {
-          const active = t.to === "/" ? pathname === "/" : pathname === t.to || pathname.startsWith(`${t.to}/`);
-          const Icon = t.icon;
+        {visible.map(screen => {
+          const to = screenPaths[screen];
+          const active = pathname === to || (to !== "/" && pathname.startsWith(`${to}/`));
+          const { icon: Icon, label } = tabs[screen];
           return (
             <Link
-              key={t.to}
-              to={t.to}
+              key={screen}
+              to={to}
               aria-current={active ? "page" : undefined}
               className={cn(
                 "relative inline-flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-3 py-3 text-xs font-semibold",
@@ -78,7 +84,7 @@ export function DashboardTabs() {
               )}
             >
               <Icon className="h-4 w-4" />
-              {t.label}
+              {layout.telas?.[screen]?.rotulo_menu ?? label}
             </Link>
           );
         })}

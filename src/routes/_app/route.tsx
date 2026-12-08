@@ -1,7 +1,7 @@
 import { createFileRoute, Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { AppLayout } from "@/components/layout/AppLayout";
-import { clearLiveData, hasLiveData, restoreLiveData, refreshLiveData, useLiveData, useLiveSyncStatus } from "@/data/live-sync";
+import { clearLiveData, hasLiveData, readLiveDataCache, restoreLiveData, refreshLiveData, useLiveData, useLiveSyncStatus } from "@/data/live-sync";
 import { LoadingState } from "@/components/common/LoadingState";
 import { supabase } from "@/integrations/supabase/client";
 import { endDemoSession, hasDemoSession, onDemoAuthStateChange } from "@/lib/demo-auth";
@@ -36,7 +36,7 @@ function FilterErrorFallback({ error, reset }: { error: Error; reset: () => void
 
 
 function accessScope(access: PlatformAccess) {
-  return JSON.stringify([access.isAdmin, access.securityReady, access.companies.map(company => `${company.key}:${company.id}`).sort()]);
+  return JSON.stringify([access.isAdmin, access.securityReady, Boolean(access.accountDisabled), access.companies.map(company => `${company.key}:${company.id}`).sort()]);
 }
 
 function AppShell() {
@@ -72,9 +72,12 @@ function AppShell() {
       } else {
         if (!data.session) return;
         try {
+          const cached = readLiveDataCache(data.session.user.id);
           const permissions = await retryAccessRead(() => getPlatformAccess());
           if (!active || signedOut) return;
-          await restoreLiveData(data.session.user.id, permissions);
+          if (permissions.accountDisabled) clearLiveData(true);
+          else await restoreLiveData(data.session.user.id, permissions, cached);
+          if (!active || signedOut) return;
           setAccess(permissions);
         } catch { if (active) setAccessError(true); return; }
         if (active && !signedOut) {
@@ -114,6 +117,12 @@ function AppShell() {
       try {
         const permissions = await retryAccessRead(() => getPlatformAccess());
         if (!active) return;
+        if (permissions.accountDisabled) {
+          clearLiveData(true);
+          setAccess(permissions);
+          setReady(false);
+          return;
+        }
         if (accessScope(permissions) !== accessScope(access)) {
           clearLiveData(true);
           setReady(false);
@@ -127,6 +136,16 @@ function AppShell() {
     return () => { active = false; window.clearInterval(timer); window.removeEventListener("focus", refresh); };
   }, [ready, userId, access]);
 
+  if (access?.accountDisabled) return (
+    <div role="alert" className="mx-auto max-w-md p-10 text-center">
+      <h1 className="text-xl font-semibold">Sua conta está desativada</h1>
+      <p className="mt-3 text-sm">Fale com o administrador para reativar seu acesso.</p>
+      <button className="mt-4 rounded-md border px-4 py-2" onClick={async () => {
+        await supabase.auth.signOut({ scope: "local" });
+        await navigate({ to: "/login", replace: true });
+      }}>Sair da conta</button>
+    </div>
+  );
   if (accessChanged) return <div role="alert" className="mx-auto max-w-md p-10 text-center"><h1 className="text-xl font-semibold">Seu acesso foi alterado</h1><p className="mt-3 text-sm">Reabra a pagina para continuar com as permissoes atuais.</p><button className="mt-4 rounded-md border px-4 py-2" onClick={() => window.location.reload()}>Atualizar</button></div>;
   if (accessError) return <div role="alert" className="mx-auto max-w-md p-10 text-center"><h1 className="text-xl font-semibold">Nao foi possivel confirmar seu acesso</h1><p className="mt-3 text-sm">Os dados permanecem protegidos. Reabra a pagina para tentar novamente.</p><button className="mt-4 rounded-md border px-4 py-2" onClick={() => window.location.reload()}>Tentar novamente</button><button disabled={leaving} className="mt-4 ml-3 rounded-md border px-4 py-2" onClick={async () => {
     setLeaving(true);

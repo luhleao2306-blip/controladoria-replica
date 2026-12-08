@@ -8,6 +8,9 @@ import { toast } from "sonner";
 import { Toaster } from "@/components/ui/sonner";
 import { BrandLogo } from "@/components/common/BrandLogo";
 import { authErrorMessage, retryPasswordSignIn, withAuthTimeout } from "@/lib/auth-request";
+import { createClientFromInvite } from "@/lib/client-invite.functions";
+import { AdminMcpAuthorization } from "@/components/auth/AdminMcpAuthorization";
+import { mcpOAuthRequestPattern } from "@/lib/mcp-domain-oauth";
 
 export const Route = createFileRoute("/login")({
   head: () => ({
@@ -25,6 +28,7 @@ export const Route = createFileRoute("/login")({
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
+      { name: "referrer", content: "no-referrer" },
     ],
   }),
   component: LoginPage,
@@ -50,25 +54,37 @@ function LoginPage() {
   const [signupConfirm, setSignupConfirm] = useState("");
   const [inviteToken, setInviteToken] = useState("");
   const [inviteValid, setInviteValid] = useState(false);
+  const [mcpLink, setMcpLink] = useState<{ token: string; domain: boolean } | null>(null);
+  const [mcpSignedIn, setMcpSignedIn] = useState(false);
 
   useEffect(() => {
     if (hasDemoSession()) {
       endDemoSession();
     }
+    const fragment = new URLSearchParams(window.location.hash.slice(1));
+    const domainToken = fragment.get("mcp-oauth") ?? "";
+    const sitesToken = fragment.get("mcp") ?? "";
+    const mcp = mcpOAuthRequestPattern.test(domainToken) ? { token: domainToken, domain: true }
+      : /^[a-f0-9]{32}$/.test(sitesToken) ? { token: sitesToken, domain: false } : null;
+    if (mcp) setMcpLink(mcp);
     withAuthTimeout(supabase.auth.getSession()).then(({ data }) => {
-      if (data.session) navigate({ to: "/" });
+      if (!data.session) return;
+      if (mcp) setMcpSignedIn(true);
+      else void navigate({ to: "/" });
     }).catch((error) => setLoginError(authErrorMessage(error)));
+    if (mcp) return;
     const token = new URLSearchParams(window.location.search).get("convite")?.trim() ?? "";
     if (!token) return;
     setInviteToken(token);
-    supabase.rpc("invite_is_valid", { _token: token }).then(({ data, error }) => {
-      if (error || data !== true) {
-        toast.error("Este link de convite é inválido, já foi usado ou expirou.");
+    withAuthTimeout(supabase.rpc("invite_is_valid", { _token: token })).then(({ data, error }) => {
+      if (error) throw error;
+      if (data !== true) {
+        toast.error("Este link de convite está indisponível. Solicite outro link ao administrador.");
         return;
       }
       setInviteValid(true);
       setTab("signup");
-    });
+    }).catch(() => toast.error("Não foi possível verificar o convite. Recarregue esta página para tentar novamente."));
   }, [navigate]);
 
   async function handleCredentials(e: React.FormEvent) {
@@ -90,8 +106,11 @@ function LoginPage() {
         password,
       })), 35000);
       if (!error) {
-        toast.success("Bem-vindo!");
-        await navigate({ to: "/" });
+        if (mcpLink) setMcpSignedIn(true);
+        else {
+          toast.success("Bem-vindo!");
+          await navigate({ to: "/" });
+        }
         return;
       }
       const msg = (error.message ?? "").toLowerCase();
@@ -152,7 +171,8 @@ function LoginPage() {
         return;
       }
       toast.success("Acesso confirmado!");
-      navigate({ to: "/" });
+      if (mcpLink) setMcpSignedIn(true);
+      else void navigate({ to: "/" });
     } finally {
       setLoading(false);
     }
@@ -164,8 +184,8 @@ function LoginPage() {
       toast.error("O cadastro é permitido somente por link de convite válido.");
       return;
     }
-    if (signupPassword.length < 8) {
-      toast.error("A senha deve ter no mínimo 8 caracteres.");
+    if (signupPassword.length < 8 || signupPassword.length > 72) {
+      toast.error("A senha deve ter entre 8 e 72 caracteres.");
       return;
     }
     if (signupPassword !== signupConfirm) {
@@ -179,36 +199,54 @@ function LoginPage() {
     }
     setLoading(true);
     try {
-      const { data, error } = await supabase.auth.signUp({
-        email: cleanEmail,
-        password: signupPassword,
-        options: {
-          data: { full_name: fullName.trim(), invite_token: inviteToken },
-          emailRedirectTo: window.location.origin,
+      const result = await withAuthTimeout(createClientFromInvite({
+        data: {
+          token: inviteToken,
+          email: cleanEmail,
+          password: signupPassword,
+          fullName,
         },
+      }), 35000).catch(async () => {
+        const { data: valid } = await withAuthTimeout(supabase.rpc("invite_is_valid", { _token: inviteToken }));
+        return { status: valid === false ? "possibly_created" : "unavailable" } as const;
       });
 
-      if (error) {
-        toast.error(error.message);
-        return;
-      }
-      if (data.session) {
-        toast.success("Conta criada! Acesso master admin liberado.");
-        navigate({ to: "/" });
-        return;
-      }
-      const { error: signInErr } = await supabase.auth.signInWithPassword({
-        email: cleanEmail,
-        password: signupPassword,
-      });
-      if (signInErr) {
-        toast.success("Conta criada! Faça login para continuar.");
-        setEmail(cleanEmail);
+      if (result.status === "invalid_invite") {
+        setInviteValid(false);
         setTab("login");
+        toast.error("Este convite está indisponível. Entre com sua conta ou solicite outro link.");
         return;
       }
-      toast.success("Conta criada! Acesso master admin liberado.");
-      navigate({ to: "/" });
+      if (result.status === "email_exists") {
+        toast.error("Este e-mail já tem uma conta. Escolha outro e-mail para o convite ou entre na conta existente.");
+        return;
+      }
+      if (result.status === "invalid_credentials") {
+        toast.error("Confira o e-mail e escolha uma senha mais forte.");
+        return;
+      }
+      if (result.status === "unavailable") {
+        toast.error("Não foi possível concluir o cadastro agora. Tente novamente em instantes.");
+        return;
+      }
+
+      setInviteValid(false);
+      setEmail(cleanEmail);
+      setLoginError("");
+      setTab("login");
+      const signIn = withAuthTimeout(supabase.auth.signInWithPassword({ email: cleanEmail, password: signupPassword }));
+      setSignupPassword("");
+      setSignupConfirm("");
+      const { error: signInError } = await signIn.catch(() => ({ error: true }));
+      if (signInError) {
+        if (result.status === "created") toast.success("Conta criada. Entre com o e-mail e a senha que você escolheu.");
+        else toast.error("O convite já foi usado. Entre com sua conta ou solicite outro link.");
+        return;
+      }
+      toast.success("Conta criada. Você já pode consultar as empresas autorizadas.");
+      await navigate({ to: "/" });
+    } catch (error) {
+      toast.error(authErrorMessage(error));
     } finally {
       setLoading(false);
     }
@@ -236,6 +274,10 @@ function LoginPage() {
 
   const submitBtn =
     "group mt-2 flex h-12 w-full items-center justify-between rounded-xl bg-gradient-to-r from-[#0b63d6] to-[#2b9bf6] px-5 text-sm font-semibold text-white shadow-[0_18px_40px_-14px_rgba(43,155,246,0.9)] transition hover:brightness-110 disabled:opacity-60";
+
+  if (mcpLink && mcpSignedIn) {
+    return <AdminMcpAuthorization {...mcpLink} onRetryLogin={() => setMcpSignedIn(false)} />;
+  }
 
   return (
     <div className="relative min-h-[100svh] bg-[#04080f] text-slate-200">
@@ -293,7 +335,9 @@ function LoginPage() {
                 Controladoria
               </h2>
               <p className="mt-2 text-sm text-slate-400">
-                Acesse sua conta para <span className="text-[#3b9df6]">continuar</span>
+                {mcpLink ? "Entre com o login financeiro para autorizar o ChatGPT." : <>
+                  Acesse sua conta para <span className="text-[#3b9df6]">continuar</span>
+                </>}
               </p>
             </div>
 
@@ -437,7 +481,7 @@ function LoginPage() {
               <form onSubmit={handleSignup} className="mt-6 space-y-4">
                 <div className="space-y-2.5">
                   <label htmlFor="full-name" className="text-sm text-slate-200">
-                    Nome completo
+                    Nome completo (opcional)
                   </label>
                   <div className="relative">
                     <UserPlus className="pointer-events-none absolute left-4 top-1/2 h-[18px] w-[18px] -translate-y-1/2 text-[#3b9df6]" />
@@ -447,7 +491,6 @@ function LoginPage() {
                       onChange={(e) => setFullName(e.target.value)}
                       placeholder="Seu nome"
                       autoComplete="name"
-                      required
                       maxLength={120}
                       className={fieldClass}
                     />
@@ -487,6 +530,7 @@ function LoginPage() {
                       onChange={(e) => setSignupPassword(e.target.value)}
                       placeholder="Mínimo de 8 caracteres"
                       autoComplete="new-password"
+                      maxLength={72}
                       required
                       className={fieldClass}
                     />
@@ -514,6 +558,7 @@ function LoginPage() {
                       onChange={(e) => setSignupConfirm(e.target.value)}
                       placeholder="Repita a senha"
                       autoComplete="new-password"
+                      maxLength={72}
                       required
                       className={fieldClass}
                     />
@@ -521,9 +566,7 @@ function LoginPage() {
                 </div>
 
                 <p className="text-xs text-slate-500">
-                  Cadastro autorizado por convite. A conta criada recebe perfil{" "}
-                  <strong className="text-[#3b9df6]">master admin</strong>, com acesso completo ao
-                  painel.
+                  Sua conta de cliente poderá consultar as empresas autorizadas neste convite.
                 </p>
 
                 <button type="submit" disabled={loading} className={submitBtn}>
@@ -531,7 +574,7 @@ function LoginPage() {
                     <Loader2 className="mx-auto h-5 w-5 animate-spin" />
                   ) : (
                     <>
-                      <span className="flex-1 text-center">Criar conta e acessar</span>
+                      <span className="flex-1 text-center">Criar conta de cliente</span>
                       <ArrowRight className="h-5 w-5 transition group-hover:translate-x-1" />
                     </>
                   )}

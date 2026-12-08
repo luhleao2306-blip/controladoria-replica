@@ -52,7 +52,7 @@ function formatLastSync(value: number | null) {
   }).format(new Date(value));
 }
 
-export function Header() {
+export function Header({ title = "Controladoria" }: { title?: string } = {}) {
   const filters = useFilters();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -211,7 +211,7 @@ export function Header() {
           <BrandLogo className="w-[120px] sm:w-[144px]" />
           <div className="min-w-0 leading-tight">
             <p className="truncate text-base font-bold text-foreground">
-              <GlyphText text="Controladoria" />
+              <GlyphText text={title} />
             </p>
             <p className="text-[10px] font-medium text-muted-foreground">
               Enterprise Intelligence

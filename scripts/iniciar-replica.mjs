@@ -47,7 +47,7 @@ const db = sql => run('docker',['exec',container,'psql','-X','-U','postgres','-d
 db('CREATE SCHEMA IF NOT EXISTS replica_local; REVOKE ALL ON SCHEMA replica_local FROM PUBLIC; CREATE TABLE IF NOT EXISTS replica_local.snapshot (finished_at timestamptz PRIMARY KEY)');
 const imported = db('SELECT count(*) FROM replica_local.snapshot') === '1';
 if (!imported) {
-  console.log('Importando o histórico para o banco local.');
+  console.log(snapshot.demo ? 'Carregando dados fictícios no banco local.' : 'Importando o histórico para o banco local.');
   const postgres = spawn('docker',['exec','-i',container,'psql','-Xq','-U','postgres','-d','postgres','-v','ON_ERROR_STOP=1'],{stdio:['pipe','ignore','ignore']});
   async function* sql() {
     yield "BEGIN; LOCK TABLE replica_local.snapshot IN EXCLUSIVE MODE; DO $$ BEGIN IF EXISTS (SELECT FROM replica_local.snapshot) OR EXISTS (SELECT FROM public.companies) OR EXISTS (SELECT FROM public.financial_transactions) OR EXISTS (SELECT FROM public.financial_transactions_raw) THEN RAISE EXCEPTION 'Local database is not empty'; END IF; END $$;\n";
@@ -76,7 +76,8 @@ let login = await userClient.auth.signInWithPassword(credentials);
 if (login.error) {
   if (db("SELECT count(*) FROM auth.users WHERE email='editor@example.test'") !== '0') throw new Error('Não foi possível entrar com a senha local registrada.');
   const token = randomBytes(24).toString('hex');
-  db(`INSERT INTO public.convites(token,email,expires_at) VALUES ('${token}','editor@example.test',now()+interval '15 minutes')`);
+  db(`INSERT INTO public.convites(token,email,expires_at,company_ids)
+      VALUES ('${token}','editor@example.test',now()+interval '15 minutes',ARRAY(SELECT id FROM public.companies))`);
   const created = await localAuth.auth.admin.createUser({ ...credentials, email_confirm:true,
     user_metadata:{ invite_token:token, full_name:'Editor da réplica' } });
   if (created.error) throw new Error('Não foi possível criar o login local da réplica.');

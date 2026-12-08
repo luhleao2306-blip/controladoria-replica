@@ -469,3 +469,24 @@ a[href*="lovable.dev"][target="_blank"] {
   display: none !important;
 }
 
+[data-controladoria-palette="azul"] {
+  --primary: oklch(0.7 0.16 252);
+  --primary-foreground: oklch(0.17 0.035 252);
+  --ring: oklch(0.68 0.15 252);
+  --neon: oklch(0.75 0.16 249);
+}
+
+[data-controladoria-palette="esmeralda"] {
+  --primary: oklch(0.72 0.15 161);
+  --primary-foreground: oklch(0.17 0.035 161);
+  --ring: oklch(0.68 0.14 161);
+  --neon: oklch(0.76 0.16 160);
+}
+
+[data-controladoria-palette="violeta"] {
+  --primary: oklch(0.73 0.16 297);
+  --primary-foreground: oklch(0.17 0.035 297);
+  --ring: oklch(0.69 0.15 297);
+  --neon: oklch(0.76 0.16 298);
+}
+

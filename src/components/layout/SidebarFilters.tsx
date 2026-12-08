@@ -14,7 +14,7 @@ import {
 import { MONTHS_PT } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-export function SidebarFilters() {
+export function SidebarFilters({ right = false }: { right?: boolean }) {
   const [collapsed, setCollapsed] = useState(() => typeof window !== "undefined" && window.matchMedia("(max-width: 1023px)").matches);
   const filters = useFilters();
   const {
@@ -35,7 +35,8 @@ export function SidebarFilters() {
   return (
     <aside
       className={cn(
-        "shrink-0 border-b border-border bg-sidebar lg:sticky lg:top-20 lg:h-[calc(100dvh-5rem)] lg:border-b-0 lg:border-r lg:border-border",
+        "shrink-0 border-b border-border bg-sidebar lg:sticky lg:top-20 lg:h-[calc(100dvh-5rem)] lg:border-b-0 lg:border-border",
+        right ? "lg:border-l" : "lg:border-r",
         collapsed ? "lg:w-20" : "lg:w-80",
       )}
     >

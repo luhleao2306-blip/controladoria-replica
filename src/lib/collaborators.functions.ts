@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { getRuntimeEnv } from "./runtime-env";
+import { z } from "zod";
 
 export type Collaborator = {
   companyIds: string[];
@@ -10,6 +11,7 @@ export type Collaborator = {
   role: string;
   createdAt: string | null;
   lastSignInAt: string | null;
+  isActive: boolean;
 };
 
 async function assertAdmin(context: { supabase: any; userId: string }) {
@@ -61,6 +63,7 @@ export const listCollaborators = createServerFn({ method: "POST" })
       companyIds: (memberships ?? []).filter((m: any) => m.user_id === u.id).map((m: any) => m.company_id),
       createdAt: u.created_at ?? null,
       lastSignInAt: u.last_sign_in_at ?? null,
+      isActive: !u.banned_until || Date.parse(u.banned_until) <= Date.now(),
     }));
   });
 
@@ -81,6 +84,26 @@ export const updateCollaborator = createServerFn({ method: "POST" })
     });
     if (error) throw new Error("Nao foi possivel salvar os acessos. Nenhuma permissao foi alterada.");
     return { ok: true };
+  });
+
+export const setCollaboratorActive = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator(z.object({ userId: z.string().uuid(), active: z.boolean() }))
+  .handler(async ({ context, data }) => {
+    await assertAdmin(context);
+    const { data: targetIsAdmin, error: roleError } = await context.supabase.rpc("has_role", {
+      _user_id: data.userId, _role: "admin",
+    });
+    if (roleError) throw new Error("Não foi possível verificar o perfil da conta.");
+    if (data.userId === context.userId || targetIsAdmin) {
+      throw new Error("O acesso do administrador master é protegido.");
+    }
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { error } = await supabaseAdmin.auth.admin.updateUserById(data.userId, {
+      ban_duration: data.active ? "none" : "876000h",
+    });
+    if (error) throw new Error("Não foi possível alterar a situação da conta.");
+    return { active: data.active };
   });
 
 export const deleteCollaborator = createServerFn({ method: "POST" })

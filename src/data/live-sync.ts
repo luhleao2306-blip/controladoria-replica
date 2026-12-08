@@ -789,24 +789,6 @@ async function loadSource(company: Exclude<CompanyId, "all">, client: SupabaseCl
   };
   const onlyCompany = <T extends { company_id?: string | null; empresa?: string | null; empresa_nome?: string | null; company?: string | null }>(rows: T[]) => rows.filter(belongsToSource);
 
-  const scopedCounts = {
-    financial_transactions: onlyCompany(financialTransactions).length,
-    receitas: onlyCompany(receitas).length,
-    despesas: onlyCompany(despesas).length,
-    vendas: onlyCompany(vendas).length,
-    contratos: onlyCompany(contratos).length,
-    bem: onlyCompany(bem).length,
-  };
-  const scopedFinancial = onlyCompany(financialTransactions);
-  const financialStats = {
-    count: scopedFinancial.length,
-    nonZero: scopedFinancial.filter((row) => asNumber(row.amount) !== 0).length,
-    sum: scopedFinancial.reduce((total, row) => total + Math.abs(asNumber(row.amount)), 0),
-    minDate: scopedFinancial.map((row) => row.competence_date ?? row.due_date ?? row.payment_date).filter(Boolean).sort()[0] ?? null,
-    maxDate: scopedFinancial.map((row) => row.competence_date ?? row.due_date ?? row.payment_date).filter(Boolean).sort().at(-1) ?? null,
-  };
-  console.info(`[live-sync:${company}] company_ids=${companyIds.size} ${JSON.stringify({ ...scopedCounts, financialStats })}`);
-
   return { company, snapshot: {
     companies,
     categorias,
@@ -832,7 +814,6 @@ const isConfirmedSource = (source: LoadedSource) => typeof source.confirmedAt ==
 const hasReportingCatalog = (source: LoadedSource) => !source.snapshot?.financial_transactions?.some(row => row.metadata?.reporting)
   || !!source.snapshot.operationCategories;
 let lastSources: LoadedSource[] = [];
-let lastSignature = "";
 let cacheUserId: string | null = null;
 let sessionEpoch = 0;
 let allowedCompanies: Exclude<CompanyId, "all">[] = ["w2", "somus", "d61", "lie", "lie-design"];
@@ -846,7 +827,6 @@ function configureAccess(access: PlatformAccess, invalidate = true) {
   allowedCompanies = access.securityReady || access.isAdmin ? [...new Set(access.companies.map(c => c.key))] : [];
   // A role/company change invalidates old snapshots, including reference catalogs.
   lastSources = [];
-  lastSignature = "";
   loaded = false;
   applySources([]);
   if (invalidate && cacheUserId) void deleteSnapshot(cacheUserId);
@@ -859,7 +839,8 @@ async function loadContaAzulData(epoch: number) {
   configureAccess(access);
   if (!allowedCompanies.length) throw new Error("Seu acesso aguarda liberacao de uma empresa pelo administrador.");
   const starting = !loaded;
-  const baseline = lastSources.filter(isConfirmedSource);
+  const previousSources = lastSources;
+  const baseline = previousSources.filter(isConfirmedSource);
   const sources = [...baseline];
   const pending = new Set<Exclude<CompanyId, "all">>();
   const remaining = new Set(allowedCompanies);
@@ -884,10 +865,11 @@ async function loadContaAzulData(epoch: number) {
     const pendingManual = sources.find(source => source.company === "manual-test");
     if (latestManual && Number(latestManual.readRevision) > Number(pendingManual?.readRevision ?? -1)) replace("manual-test", latestManual);
     sources.sort((a, b) => allowedCompanies.indexOf(a.company) - allowedCompanies.indexOf(b.company));
-    const signature = snapshotSignature(sources);
-    const changed = !loaded || signature !== lastSignature;
+    const changed = !loaded || sources.length !== lastSources.length || sources.some((source) => {
+      const previous = lastSources.find((entry) => entry.company === source.company);
+      return !previous || (source !== previous && snapshotSignature([source]) !== snapshotSignature([previous]));
+    });
     if (changed) applySources(sources);
-    lastSignature = signature;
     lastSources = [...sources];
     setLiveSyncState({ confirmedAtByCompany: Object.fromEntries(sources.filter(source => source.confirmedAt)
       .map(source => [source.company, Date.parse(source.confirmedAt!)])), savedViewCompanies: Object.fromEntries(sources.filter(source => source.savedView).map(source => [source.company, true])) });
@@ -990,7 +972,12 @@ async function loadContaAzulData(epoch: number) {
   const changed = publish() || published;
   // Persist the completed batch once; cloning every partial multi-company
   // snapshot repeatedly blocks the main thread during first load.
-  if (cacheUserId) void writeSnapshot(cacheUserId, { schema: 2, savedAt: Date.now(), sources: [...sources], accessKey });
+  if (cacheUserId && (changed || sources.some((source) => {
+    const previous = previousSources.find((entry) => entry.company === source.company);
+    return source !== previous && (source.company !== "manual-test" || source.readRevision !== previous?.readRevision);
+  }))) {
+    void writeSnapshot(cacheUserId, { schema: 2, savedAt: Date.now(), sources: [...sources], accessKey });
+  }
   return changed;
 }
 
@@ -1064,14 +1051,18 @@ export const hasLiveData = () => loaded;
 export const hasConfirmedCompanyData = (company: Exclude<CompanyId, "all">) => loaded && lastSources.some((source) => source.company === company && isConfirmedSource(source));
 export function isCompanyDataAwaitingRead(company: Exclude<CompanyId, "all">) {
   if (liveSyncState.sourceErrors[company] && !liveSyncState.pendingCompanies[company]) return false;
-  const hasRows = Object.values(TRANSACTIONS_BY_YEAR).some((rows) => rows.some((row) => row.company === company));
   const reading = liveSyncState.status === "loading" || liveSyncState.status === "syncing" ||
     (liveSyncState.status === "idle" && liveSyncState.lastCheckedAt === null);
-  return Boolean(liveSyncState.pendingCompanies[company] && !hasConfirmedCompanyData(company))
-    || reading && (!hasConfirmedCompanyData(company) || (!hasRows && liveSyncState.lastCheckedAt === null));
+  if (!hasConfirmedCompanyData(company)) return reading || Boolean(liveSyncState.pendingCompanies[company]);
+  return reading && liveSyncState.lastCheckedAt === null
+    && !Object.values(TRANSACTIONS_BY_YEAR).some((rows) => rows.some((row) => row.company === company));
 }
 
-export async function restoreLiveData(userId: string, access?: PlatformAccess) {
+export function readLiveDataCache(userId: string) {
+  return { userId, snapshot: readSnapshot<CachedData>(userId) };
+}
+
+export async function restoreLiveData(userId: string, access?: PlatformAccess, pendingCache?: ReturnType<typeof readLiveDataCache>) {
   const expectedKey = access ? JSON.stringify([access.isAdmin, access.companies.map(c => c.id).sort(), access.securityReady]) : accessKey;
   if (cacheUserId === userId && loaded && accessKey === expectedKey) return;
   clearLiveData();
@@ -1079,7 +1070,7 @@ export async function restoreLiveData(userId: string, access?: PlatformAccess) {
   if (access) configureAccess(access, false);
   if (access) initialAccess = { value: access, expiresAt: Date.now() + 10_000 };
   const epoch = sessionEpoch;
-  const cached = await readSnapshot<CachedData>(userId);
+  const cached = await (pendingCache?.userId === userId ? pendingCache.snapshot : readSnapshot<CachedData>(userId));
   if (epoch !== sessionEpoch || !cached || cached.schema !== 2 || !Array.isArray(cached.sources)) return;
   if (access && ((!access.isAdmin && cached.accessKey !== accessKey) || (cached.accessKey && cached.accessKey !== accessKey))) return;
   // Older reporting caches lack the company catalog and can display incorrect DRE groups before refresh.
@@ -1091,7 +1082,6 @@ export async function restoreLiveData(userId: string, access?: PlatformAccess) {
   try {
     applySources(cached.sources);
     lastSources = cached.sources;
-    lastSignature = snapshotSignature(cached.sources);
     loaded = true;
     setLiveSyncState({ status: "idle", foreground: false, lastUpdatedAt: cached.savedAt, lastCheckedAt: null, errorMessage: null,
       confirmedAtByCompany: Object.fromEntries(cached.sources.filter(source => source.confirmedAt).map(source => [source.company, Date.parse(source.confirmedAt!)])), savedViewCompanies: Object.fromEntries(cached.sources.filter(source => source.savedView).map(source => [source.company, true])) });
@@ -1110,7 +1100,6 @@ export function clearLiveData(removeCache = false) {
   initialAccess = null;
   allowedCompanies = ["w2", "somus", "d61", "lie", "lie-design"];
   lastSources = [];
-  lastSignature = "";
   loaded = false;
   loadPromise = null;
   applySources([]);
@@ -1204,7 +1193,6 @@ export async function refreshManualCompanyData() {
   lastSources = [...lastSources.filter(source => source.company !== "manual-test"),
     { company: "manual-test", snapshot: result.snapshot, confirmedAt: result.confirmedAt, readRevision: String(result.revision) }];
   applySources(lastSources);
-  lastSignature = snapshotSignature(lastSources);
   setLiveSyncState({ confirmedAtByCompany: { ...liveSyncState.confirmedAtByCompany, "manual-test": Date.parse(result.confirmedAt) } });
   if (cacheUserId) void writeSnapshot(cacheUserId, { schema: 2, savedAt: Date.now(), sources: lastSources, accessKey });
   notifyDataChanged();

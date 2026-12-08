@@ -45,6 +45,7 @@ export async function withAuthTimeout<T>(operation: PromiseLike<T>, milliseconds
 
 export function authErrorMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : String((error as { message?: string })?.message ?? "");
+  if ((error as { code?: string })?.code === "user_banned") return "Sua conta está desativada. Fale com o administrador para reativá-la.";
   if (/invalid login credentials/i.test(message)) return "E-mail ou senha incorretos. Confira o e-mail usado no cadastro.";
   if (Number((error as { status?: number })?.status) >= 500) return AUTH_UNAVAILABLE;
   if (/timeout|timed out|fetch|network|abort|context|unexpected|lock|demorou/i.test(message)) return AUTH_UNAVAILABLE;

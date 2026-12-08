@@ -4,7 +4,7 @@ import { companyKey, type PlatformAccess } from "./platform-access";
 import { z } from "zod";
 import { MANUAL_COMPANY_ID, MANUAL_COMPANY_KEY, MANUAL_COMPANY_NAME } from "./manual-company";
 
-const accessSchema = z.object({ isAdmin: z.boolean(), securityReady: z.boolean(), companies: z.array(z.object({
+const accessSchema = z.object({ isAdmin: z.boolean(), securityReady: z.boolean(), accountDisabled: z.boolean().optional(), companies: z.array(z.object({
   id: z.string().uuid(), name: z.string(), key: z.enum(["w2", "somus", "d61", "lie", "lie-design"]),
   document: z.string().nullable().optional(),
 })) });
@@ -19,6 +19,7 @@ export async function readPlatformAccess(context: { supabase: any; userId: strin
   if (!result.error) {
     const parsed = accessSchema.safeParse(result.data);
     if (!parsed.success) throw new Error("O cadastro de acessos precisa ser conferido pelo administrador.");
+    if (parsed.data.accountDisabled) return parsed.data;
     // Existing RLS memberships decide who may see this non-Conta-Azul company too.
     const manual = await manualRequest;
     if (manual.error) throw new Error("Nao foi possivel conferir o acesso a empresa manual.");
@@ -39,6 +40,7 @@ export async function readPlatformAccess(context: { supabase: any; userId: strin
 
 export async function assertCompanyAccess(context: { supabase: any; userId: string }, company: string) {
   const access = await readPlatformAccess(context);
+  if (access.accountDisabled) throw new Error("Esta conta está desativada.");
   if (!access.isAdmin && !access.companies.some(c => c.key === company)) throw new Error("Empresa nao autorizada para este usuario.");
   return access;
 }

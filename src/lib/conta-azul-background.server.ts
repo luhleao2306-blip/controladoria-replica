@@ -4,6 +4,7 @@ import { getRuntimeEnv } from "@/lib/runtime-env";
 import { contaAzulFirstDueDate, contaAzulIncrementalSince, CONTA_AZUL_SYNC_POLICY } from "@/lib/conta-azul-model";
 import { enqueueDailyReconciliation, readReconciliation } from "@/lib/conta-azul-reconciliation.server";
 import { contaAzulBackgroundOperations as operations, backgroundIntegrationSecurity as security } from "@/lib/conta-azul.functions";
+import { isTransientIntegrationError } from "@/lib/integration-errors";
 
 type Session = { access_token: string; refresh_token: string; expires_at: number };
 type Writer = { user_id: string; company_id: string; session_encrypted: string; progress_json: string | null };
@@ -18,6 +19,7 @@ type Progress = {
   phase: "catalog" | "revenue" | "expense" | "events" | "inventory-revenue" | "inventory-expense" | "inventory-compare" | "inventory-confirm" | "complete";
   page: number; window?: number; sequence?: number; hasNextWindow?: boolean; seen: string[]; expected: number | null;
   pendingIds: string[]; hasMore: boolean;
+  checkpointAt?: string;
   imported: number; updated: number; skipped: number;
 };
 
@@ -170,8 +172,11 @@ export async function runBackgroundW2(action: "status" | "step", company: Backgr
     const legacyRun = progress && (progress.policyVersion !== CONTA_AZUL_SYNC_POLICY
       || (progress.historicalAudit && incrementalSince
         && !(company === "somus" && writer.lastFullDueFrom !== contaAzulFirstDueDate(company))));
+    // A large delta can span many ticks. Bound stalled work by the last durable
+    // checkpoint rather than expiring a healthy job in the middle of a backlog.
+    const expiredRun = progress && Date.now() - Date.parse(progress.full ? progress.startedAt : progress.checkpointAt ?? progress.startedAt) > 6 * 3600_000;
     if (progress && (legacyRun || (company === "somus" && progress.dueDateFrom !== contaAzulFirstDueDate(company))
-      || Date.now() - Date.parse(progress.startedAt) > (progress.full ? 360 : 60) * 60_000 || connection.import_status !== "running")) {
+      || expiredRun || connection.import_status !== "running")) {
       await operations.failContaAzulSync({ context, data: { company, runId: progress.runId } });
       if (progress.reconciliationRequestId) await db.prepare("UPDATE integration_reconciliations SET run_id=NULL,last_error=NULL WHERE company_key=? AND company_id=? AND request_id=? AND completed_at IS NULL")
         .bind(company, companyId, progress.reconciliationRequestId).run();
@@ -227,7 +232,8 @@ export async function runBackgroundW2(action: "status" | "step", company: Backgr
           imported: progress.imported, updated: progress.updated, unchanged: progress.skipped };
       } else if (progress.phase === "events") {
         if (progress.pendingIds.length) {
-          const ids = progress.pendingIds.slice(0, 5);
+          const batchSize = (progress.expected ?? 0) > 100 ? 15 : 5;
+          const ids = progress.pendingIds.slice(0, batchSize);
           const result = await operations.syncContaAzulChangedEvents({ context, data: { ...input, ids } });
           progress.updated += result.updated; progress.skipped += result.skipped;
           progress.pendingIds.splice(0, ids.length);
@@ -269,6 +275,7 @@ export async function runBackgroundW2(action: "status" | "step", company: Backgr
       } else if (progress.pendingIds.length) {
         const ids = progress.pendingIds.slice(0, 100);
         const detail = await operations.enrichContaAzulW2Batch({ context, data: { ...input, ids, force: false } });
+        if (detail.errors.length && detail.errors.every(isTransientIntegrationError)) throw new Error("Consulta de detalhes temporariamente indisponível na Conta Azul.");
         if (detail.errors.length || detail.enriched + detail.cached !== detail.requested) throw new Error("Detalhes incompletos na Conta Azul; a importacao nao foi confirmada.");
         progress.pendingIds.splice(0, ids.length);
         if (!progress.pendingIds.length) advancePage(progress);
@@ -294,11 +301,15 @@ export async function runBackgroundW2(action: "status" | "step", company: Backgr
         progress.hasNextWindow = page.hasNextWindow;
         if (!progress.pendingIds.length) advancePage(progress);
       }
+      progress.checkpointAt = new Date().toISOString();
       await saveProgress(db, progress, company);
       if (Date.now() - started >= maxElapsedMs) break;
       }
       return { status: "continue", phase: progress.phase, page: progress.page, pendingDetails: progress.pendingIds.length };
     } catch (error) {
+      // Each finished step was persisted. Repeatable API reads and upserts can
+      // resume from that checkpoint without discarding the backlog on a timeout.
+      if (isTransientIntegrationError(error)) throw error;
       // Last successful watermark and complete financial rows remain intact.
       await operations.failContaAzulSync({ context, data: input });
       if (progress.reconciliationRequestId) await db.prepare("UPDATE integration_reconciliations SET run_id=NULL,last_error='source_retry_pending' WHERE company_key=? AND company_id=? AND request_id=? AND completed_at IS NULL")

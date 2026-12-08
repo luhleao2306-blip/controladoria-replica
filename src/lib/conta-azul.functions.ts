@@ -792,14 +792,9 @@ async function renewImportLease(companyId: string, runId: string) {
 }
 
 async function assertCompleteFinancialMetadata(db: any, companyId: string) {
-  for (let offset = 0; offset < 100000; offset += 1000) {
-    const result = await checkedIntegrationQuery<any>(() => db.from("financial_transactions_raw").select("complete:raw_payload->__somus_meta->detailComplete")
-      .eq("company_id", companyId).eq("source", "conta_azul").order("id").range(offset, offset + 999).abortSignal(AbortSignal.timeout(15_000)));
-    if (result.error) throw result.error;
-    if (result.data.some((row: any) => row.complete !== true)) throw new Error("Há parcelas com detalhes pendentes. Os dados anteriores foram preservados; faça uma sincronização completa.");
-    if (result.data.length < 1000) return;
-  }
-  throw new Error("A conferência dos detalhes excedeu o limite; importação não confirmada.");
+  const result = await checkedIntegrationQuery<any>(() => db.rpc("conta_azul_pending_details", { _company_id: companyId })
+    .abortSignal(AbortSignal.timeout(15_000)));
+  if (result.data !== false) throw new Error("Há parcelas com detalhes pendentes. Os dados anteriores foram preservados; faça uma sincronização completa.");
 }
 
 async function beginContaAzulSyncOperation({ context, data }: { context: IntegrationContext; data: { company: IntegrationCompany } }) {
@@ -1109,13 +1104,22 @@ export const getContaAzulChangedEvents = createServerFn({ method: "POST" }).midd
 const syncEventsInput = (value: unknown) => z.object({ company: companyKeySchema, runId: z.string().uuid(),
   ids: z.array(z.string().uuid()).min(1).max(5) }).parse(value);
 
+async function readEventBatch<T, R>(values: T[], read: (value: T) => Promise<R>) {
+  const result: R[] = [];
+  for (let start = 0; start < values.length; start += 5) {
+    result.push(...await Promise.all(values.slice(start, start + 5).map(read)));
+  }
+  return result;
+}
+
 async function syncContaAzulChangedEventsOperation({ context, data }: { context: IntegrationContext; data: ReturnType<typeof syncEventsInput> }) {
   await requireIntegrationAdmin(context.supabase, context.userId);
   const { companyId, token } = await w2Connection(context.supabase, data.company);
   await renewImportLease(companyId, data.runId);
   const catalog = await readW2Catalog(context.supabase, companyId, data.company);
   const totals = { updated: 0, skipped: 0 };
-  for (const id of [...new Set(data.ids)]) {
+  const eventIds = [...new Set(data.ids)];
+  const changed = await readEventBatch(eventIds, async id => {
     let installments: any[];
     try { installments = await contaAzulGet(token, `/v1/financeiro/eventos-financeiros/${encodeURIComponent(id)}/parcelas`); }
     catch (error) { if (!contaAzulNotFound(error, `/v1/financeiro/eventos-financeiros/${encodeURIComponent(id)}/parcelas`)) throw error; installments = []; }
@@ -1127,40 +1131,45 @@ async function syncContaAzulChangedEventsOperation({ context, data }: { context:
       if (row.evento?.id !== id || !contaAzulDate(row.data_vencimento)) throw new Error("Evento ou vencimento divergente na parcela alterada.");
       return row.data_vencimento.slice(0, 10) >= contaAzulFirstDueDate(data.company);
     });
-    const scopedIds = new Set(inScope.map(row => row.id));
-    // New installments are imported by the regular search, which also resolves contacts.
-    for (let start = 0; start < inScope.length; start += 100) {
-      const batch = inScope.slice(start, start + 100);
-      const saved = await context.supabase.from("financial_transactions_raw").select("external_id,raw_payload")
-        .eq("company_id", companyId).in("source", ["conta_azul", "conta_azul_archived"]).in("external_id", batch.map((row: any) => row.id));
-      if (saved.error) throw saved.error;
-      for (const type of ["revenue", "expense"] as const) {
-        const rows = (saved.data ?? []).filter((row: any) => (row.raw_payload as any).__somus_imported_type === type)
-          .map((row: any) => {
-            const detail = batch.find((item: any) => item.id === row.external_id);
-            if (detail.evento.tipo !== (type === "revenue" ? "RECEITA" : "DESPESA")) throw new Error("Tipo do evento financeiro divergente da parcela salva.");
-            return refreshContaAzulSummaryFromDetail(row.raw_payload, detail);
-          });
-        if (rows.length) {
-          const result = await saveW2Rows(context.supabase, companyId, type, rows, catalog, data.company);
-          totals.updated += result.updated; totals.skipped += result.skipped;
-        }
-      }
+    return { id, installments: inScope, scopedIds: new Set<string>(inScope.map(row => row.id)) };
+  });
+
+  const installments = changed.flatMap(event => event.installments);
+  if (new Set(installments.map(row => row.id)).size !== installments.length) throw new Error("A API retornou a mesma parcela em eventos diferentes.");
+  // New installments are imported by the regular search, which also resolves contacts.
+  // Group confirmed changes by type before saving the batch.
+  for (let start = 0; start < installments.length; start += 100) {
+    const batch = new Map(installments.slice(start, start + 100).map(row => [row.id, row]));
+    const saved = await checkedIntegrationQuery(() => context.supabase.from("financial_transactions_raw").select("external_id,raw_payload")
+      .eq("company_id", companyId).in("source", ["conta_azul", "conta_azul_archived"]).in("external_id", [...batch.keys()])
+      .abortSignal(AbortSignal.timeout(15_000)));
+    for (const type of ["revenue", "expense"] as const) {
+      const rows = (saved.data ?? []).filter(row => (row.raw_payload as any).__somus_imported_type === type)
+        .map(row => {
+          const detail = batch.get(row.external_id);
+          if (detail.evento.tipo !== (type === "revenue" ? "RECEITA" : "DESPESA")) throw new Error("Tipo do evento financeiro divergente da parcela salva.");
+          return refreshContaAzulSummaryFromDetail(row.raw_payload, detail);
+        });
+      if (!rows.length) continue;
+      const result = await saveW2Rows(context.supabase, companyId, type, rows, catalog, data.company);
+      totals.updated += result.updated; totals.skipped += result.skipped;
     }
+  }
+  const missing = await readEventBatch(changed, async ({ id, scopedIds }) => {
     const missingIds: string[] = [];
     for (let offset = 0; offset < 100000; offset += 1000) {
-      const saved = await context.supabase.from("financial_transactions_raw").select("external_id")
-        .eq("company_id", companyId).eq("source", "conta_azul")
-        .eq("raw_payload->__somus_detail->evento->>id", id).order("id").range(offset, offset + 999);
-      if (saved.error) throw saved.error;
+      const saved = await checkedIntegrationQuery(() => context.supabase.rpc("conta_azul_event_installment_ids",
+        { _company_id: companyId, _event_id: id, _offset: offset }).abortSignal(AbortSignal.timeout(15_000)));
       missingIds.push(...(saved.data ?? []).map(row => row.external_id).filter((key): key is string => Boolean(key) && !scopedIds.has(key)));
       if ((saved.data ?? []).length < 1000) break;
       if (offset === 99000) throw new Error("Conferencia de parcelas do evento incompleta.");
     }
-    for (let start = 0; start < missingIds.length; start += 40) {
-      const result = await quarantineContaAzulW2MissingOperation({ context, data: { company: data.company, runId: data.runId, ids: missingIds.slice(start, start + 40) } });
-      totals.updated += result.archived.length;
-    }
+    return missingIds;
+  });
+  const missingIds = [...new Set(missing.flat())];
+  for (let start = 0; start < missingIds.length; start += 40) {
+    const result = await quarantineContaAzulW2MissingOperation({ context, data: { company: data.company, runId: data.runId, ids: missingIds.slice(start, start + 40) } });
+    totals.updated += result.archived.length;
   }
   return totals;
 }

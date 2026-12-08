@@ -98,10 +98,11 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { name: "twitter:site", content: "@Lovable" },
       { name: "twitter:title", content: "Modblue — Controladoria Financeira" },
       { name: "twitter:description", content: "Dashboard de controladoria financeira para agências de marketing." },
-      { property: "og:image", content: "/brand/modblue-symbol.png" },
+      { property: "og:url", content: "http://127.0.0.1:5175/" },
+      { property: "og:image", content: "http://127.0.0.1:5175/brand/modblue-symbol.png" },
       { property: "og:image:width", content: "1280" },
       { property: "og:image:height", content: "944" },
-      { name: "twitter:image", content: "/brand/modblue-symbol.png" },
+      { name: "twitter:image", content: "http://127.0.0.1:5175/brand/modblue-symbol.png" },
     ],
     links: [
       {

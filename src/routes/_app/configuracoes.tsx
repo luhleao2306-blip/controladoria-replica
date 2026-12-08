@@ -6,6 +6,7 @@ import { PageHeader } from "@/components/layout/PageHeader";
 import { Card } from "@/components/ui/card";
 import { StatusBadge } from "@/components/common/StatusBadge";
 import { InviteManager } from "@/components/settings/InviteManager";
+import { AdminMcpAccess } from "@/components/settings/AdminMcpAccess";
 import { CollaboratorsManager } from "@/components/settings/CollaboratorsManager";
 import { OperationalSettings } from "@/components/settings/OperationalSettings";
 import { ContaAzulIntegration } from "@/components/settings/ContaAzulIntegration";
@@ -49,6 +50,13 @@ function ConfiguracoesPage() {
     <>
       <PageHeader title="Configurações" description="Gestão de empresas, integrações, orçamento e alertas." />
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {access.isAdmin && access.securityReady && <AdminMcpAccess />}
+        {access.isAdmin && access.securityReady && (
+          <InviteManager companies={access.companies.filter((company) => company.key !== "manual-test")} />
+        )}
+        {access.isAdmin && <div className="lg:col-span-2">
+          <CollaboratorsManager />
+        </div>}
         <Section icon={Building2} title="Empresas" description="Unidades operacionais e CNPJ.">
           <ul className="space-y-2 text-sm">
             {access.companies.map((c) => (
@@ -78,11 +86,6 @@ function ConfiguracoesPage() {
           <p className="mt-3 text-sm text-muted-foreground">Nenhum envio automatico esta ativo.</p>
         </Section>
 
-        {access.isAdmin && access.securityReady && <InviteManager />}
-
-        {access.isAdmin && <div className="lg:col-span-2">
-          <CollaboratorsManager />
-        </div>}
       </div>
 
     </>

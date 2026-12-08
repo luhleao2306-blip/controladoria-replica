@@ -43,7 +43,8 @@ export function replicaBindings() {
 }
 
 export function seedReplicaStore(snapshot, companyIds, userId) {
-  const settings = JSON.parse(readFileSync(new URL('../dados/configuracoes.json', import.meta.url), 'utf8'));
+  const settings = snapshot.demo ? { operational: [], openingBalances: [] }
+    : JSON.parse(readFileSync(new URL('../dados/configuracoes.json', import.meta.url), 'utf8'));
   const db = openReplicaDb();
   try {
     db.exec(`

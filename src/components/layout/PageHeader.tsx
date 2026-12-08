@@ -1,6 +1,15 @@
 import { GlyphText } from "@/components/fx/GlyphText";
+import { useRouterState } from "@tanstack/react-router";
+import { useControladoriaAppearance } from "@/context/ControladoriaAppearanceContext";
+import { screenForPath } from "@/lib/controladoria-appearance";
 
 export function PageHeader({ title, description }: { title: string; description?: string }) {
+  const path = useRouterState({ select: (state) => state.location.pathname });
+  const { layout } = useControladoriaAppearance();
+  const screen = screenForPath(path);
+  const options = screen && layout.telas?.[screen];
+  const heading = (options && options.titulo) || title;
+  const subtitle = options && options.descricao != null ? options.descricao : description;
   return (
     <div className="relative mb-6 overflow-hidden pb-5">
       <span
@@ -16,9 +25,9 @@ export function PageHeader({ title, description }: { title: string; description?
       </p>
 
       <h1 className="text-2xl font-semibold tracking-tight text-foreground neon-text sm:text-3xl">
-        <GlyphText text={title} />
+        <GlyphText text={heading} />
       </h1>
-      {description ? <p className="mt-1 text-sm text-muted-foreground">{description}</p> : null}
+      {subtitle ? <p className="mt-1 text-sm text-muted-foreground">{subtitle}</p> : null}
     </div>
   );
 }

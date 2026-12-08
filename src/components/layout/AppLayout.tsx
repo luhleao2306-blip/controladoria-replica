@@ -1,4 +1,6 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import { supabase } from "@/integrations/supabase/client";
+import { appearanceSchema, defaultAppearance, screenForPath } from "@/lib/controladoria-appearance";
 import { useRouterState } from "@tanstack/react-router";
 import { Header } from "./Header";
 import { SidebarFilters } from "./SidebarFilters";
@@ -9,6 +11,10 @@ import { AppUserProvider } from "@/context/AppUserContext";
 import { Toaster } from "@/components/ui/sonner";
 import { ContentBoundary } from "./ContentBoundary";
 import { selectedCompanies, selectedBases } from "@/lib/filter-options";
+import { ControladoriaAppearanceProvider } from "@/context/ControladoriaAppearanceContext";
+import { cn } from "@/lib/utils";
+
+const contentWidths = { padrao: "max-w-[1600px]", compacta: "max-w-[1120px]", ampla: "max-w-none" } as const;
 
 function SourceNotice() {
   const filters = useFilters();
@@ -40,9 +46,9 @@ function FilteredContent({ children, financial }: { children: ReactNode; financi
   return children;
 }
 
-function CompanySurface({ children }: { children: ReactNode }) {
+function CompanySurface({ children, palette }: { children: ReactNode; palette: string }) {
   const { company } = useFilters();
-  return <div data-company={company} className="relative min-h-screen bg-background text-foreground">{children}</div>;
+  return <div data-company={company} data-controladoria-palette={palette} className="relative min-h-screen bg-background text-foreground">{children}</div>;
 }
 
 function BasisViews({ children, enabled }: { children: ReactNode; enabled: boolean }) {
@@ -57,18 +63,36 @@ function BasisViews({ children, enabled }: { children: ReactNode; enabled: boole
 
 export function AppLayout({ children, userId, dataVersion }: { children: ReactNode; userId: string; dataVersion: number }) {
   const path = useRouterState({ select: (state) => state.location.pathname });
+  const [appearance, setAppearance] = useState(defaultAppearance);
+  useEffect(() => {
+    let active = true;
+    const refresh = async () => {
+      const { data, error } = await supabase.from("controladoria_appearance").select("title,palette,layout").eq("id", 1).maybeSingle();
+      const parsed = appearanceSchema.safeParse(data);
+      if (active && !error && parsed.success) setAppearance(parsed.data);
+    };
+    const load = () => { void refresh().catch(() => {}); };
+    load();
+    window.addEventListener("focus", load);
+    return () => { active = false; window.removeEventListener("focus", load); };
+  }, [userId]);
   const transactionType = path === "/receitas" ? "revenue" : path === "/despesas" ? "expense" : undefined;
+  const screen = screenForPath(path);
+  const screenWidth = screen ? appearance.layout.telas?.[screen]?.largura : undefined;
+  const width = screenWidth ?? appearance.layout.largura ?? "padrao";
+  const filtersOnRight = appearance.layout.filtros === "direita";
   return (
     <AppUserProvider value={userId}>
+    <ControladoriaAppearanceProvider value={appearance}>
     <FiltersProvider key={userId} userId={userId} transactionType={transactionType} dataVersion={dataVersion} cashOnly={path === "/fluxo-caixa"} includeOpenCash={path === "/dre" || path === "/dre-simulacao"}>
-      <CompanySurface>
+      <CompanySurface palette={appearance.palette}>
         <div className="relative z-10">
-          <Header />
-          <div className="flex flex-col lg:flex-row">
-            <SidebarFilters />
+          <Header title={appearance.title} />
+          <div className={cn("flex flex-col", filtersOnRight ? "lg:flex-row-reverse" : "lg:flex-row")}>
+            <SidebarFilters right={filtersOnRight} />
             <div className="flex-1 min-w-0">
               <DashboardTabs />
-              <main className="mx-auto w-full max-w-[1600px] p-4 sm:p-6">
+              <main data-controladoria-largura={width} className={cn("mx-auto w-full p-4 sm:p-6", contentWidths[width])}>
                 <SourceNotice />
                 <ContentBoundary><FilteredContent financial={path !== "/configuracoes" && path !== "/lancamentos"}><BasisViews enabled={path !== "/configuracoes" && path !== "/lancamentos"}>{children}</BasisViews></FilteredContent></ContentBoundary>
               </main>
@@ -79,6 +103,7 @@ export function AppLayout({ children, userId, dataVersion }: { children: ReactNo
         <Toaster richColors position="top-right" />
       </CompanySurface>
     </FiltersProvider>
+    </ControladoriaAppearanceProvider>
     </AppUserProvider>
   );
 }

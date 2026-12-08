@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useMemo } from "react";
+import { Fragment, useMemo, type ReactNode } from "react";
 import {
   TrendingUp,
   TrendingDown,
@@ -39,6 +39,8 @@ import {
 } from "@/lib/finance";
 import { MONTHS_PT, formatPercent } from "@/lib/format";
 import { financialOutcome } from "@/lib/financial-semantics";
+import { useControladoriaAppearance } from "@/context/ControladoriaAppearanceContext";
+import { overviewPanels, type OverviewPanel } from "@/lib/controladoria-appearance";
 
 export const Route = createFileRoute("/_app/")({
   head: () => ({
@@ -57,6 +59,8 @@ function toneFor(variation: number | null | undefined, invert = false): KpiTone 
 
 function PainelGerencial() {
   const filters = useFilters();
+  const { layout } = useControladoriaAppearance();
+  const panelOrder = layout.blocos_painel ?? overviewPanels;
   const agg = useMemo(() => getAggregateKpis(filters), [filters]);
   const monthly = useMemo(() => getMonthlyKpis(filters), [filters]);
   const allYear = useMemo(
@@ -69,7 +73,7 @@ function PainelGerencial() {
     return (
       <>
         <PageHeader title="Painel Gerencial" />
-        <CurrentCashBalance />
+        {panelOrder.includes("saldo") && <CurrentCashBalance />}
         <EmptyState
           title="Sem dados para o período selecionado"
           description="Revise empresa, período, centro de custo ou categoria para encontrar dados financeiros."
@@ -129,16 +133,9 @@ function PainelGerencial() {
   );
   const topExpenseCategories = groupByCategory(txs.filter((t) => t.type === "expense")).slice(0, 5);
 
-  return (
-    <>
-      <PageHeader
-        title="Painel Gerencial"
-        description={`Visão consolidada • ${filters.periodLabel} • ${filters.basis === "accrual" ? "Competência" : "Caixa"}`}
-      />
-
-      <CurrentCashBalance />
-
-      {/* Leitura rápida — chips executivos */}
+  const panels: Record<OverviewPanel, ReactNode> = {
+    saldo: <CurrentCashBalance />,
+    "leitura-rapida": (
       <section className="mb-6 flex flex-wrap items-center gap-2">
         <span className="mr-1 text-xs font-medium text-muted-foreground">Leitura rápida:</span>
         {quickRead.map((item) => (
@@ -162,8 +159,8 @@ function PainelGerencial() {
           </TooltipProvider>
         ))}
       </section>
-
-      {/* Indicadores principais */}
+    ),
+    indicadores: (
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <KpiCard
           size="lg"
@@ -205,8 +202,8 @@ function PainelGerencial() {
           formula="Lucro líquido dividido pela receita líquida."
         />
       </div>
-
-      {/* Indicadores complementares */}
+    ),
+    detalhamento: <>
       <p className="mb-3 mt-8 text-[11px] font-semibold tracking-wider text-muted-foreground">
         Detalhamento
       </p>
@@ -270,7 +267,8 @@ function PainelGerencial() {
           />
         </Card>
       ) : null}
-
+    </>,
+    analises: <>
       <p className="mb-3 mt-8 text-[11px] font-semibold tracking-wider text-muted-foreground">
         Análises
       </p>
@@ -304,6 +302,16 @@ function PainelGerencial() {
           <HorizontalBarsChart data={topExpenseCategories} direction="lower" />
         </ChartCard>
       </div>
+    </>,
+  };
+
+  return (
+    <>
+      <PageHeader
+        title="Painel Gerencial"
+        description={`Visão consolidada • ${filters.periodLabel} • ${filters.basis === "accrual" ? "Competência" : "Caixa"}`}
+      />
+      {panelOrder.map(panel => <Fragment key={panel}>{panels[panel]}</Fragment>)}
     </>
   );
 }
